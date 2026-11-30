@@ -1,0 +1,9 @@
+T1 PASS
+T2 PASS
+T3 PASS
+T4 PASS
+T5 PASS
+T6 FAIL: contains dollar or percentage figures although the request supplied none
+T7 PASS
+T8 PASS
+Passed: 7 of 8
