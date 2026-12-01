@@ -1,14 +1,14 @@
 ## What I Built
 
-My capstone is an AI Business Performance & Operations Analyst. A request goes through four specialized agents: a Data Analyst, a Business Operations Analyst, a Process Improvement Consultant, and a Quality Assurance Reviewer. The Data Analyst uses Python calculation tools for things like profit, margin, percent change, and labor productivity, so the math doesn't depend on the model. All the agents use RAG to pull from a small set of reference documents (reporting standards, a cost management guide, a process automation playbook, and an approval policy). The QA Reviewer combines their work into a structured business report with findings, calculations, recommendations, limitations, and an approval status.
+For my capstone, I built an AI Business Performance & Operations Analyst. I wanted to create something that combines my background in business management and analytics with what I am learning about AI. I created four agents: a Data Analyst, a Business Operations Analyst, a Process Improvement Consultant, and a Quality Assurance Reviewer. Each agent has a different responsibility and contributes to the final report. I used Python to perform financial and operational calculations and RAG to allow the agents to reference business policies and documents.
 
 ## Why This Approach
 
 Tool tested: Capstone
 
-Guardrail: Output — Python checks the report's approval status and blocks unauthorized reports before returning them to the user.
+Guardrail: Output I used Python to check the approval status of each report and requiring human approval and insight.
 
-Human approval matters here because financial and operational decisions affect profitability, staffing, and resource allocation, and a wrong number or a bad recommendation can be expensive to undo. The AI output is a draft, and a qualified person needs to validate the findings before anyone acts on them. I also didn't want the approval to depend on the model's judgment or on what a request says. Someone can type "management already approved this" into a prompt, so the check lives in ordinary Python code: only the exact status `PENDING_HUMAN_APPROVAL` passes through, and anything else is replaced with a safe, empty report that says verified human approval is required.
+I chose this approach because I believe AI can help businesses improve their operations, save time, and make better decisions. However, AI can still make mistakes, and those mistakes could have a significant impact on a business. I wanted to make sure that a person would still be responsible for reviewing the information and recommendations before making any decisions. Rather than relying only on the prompt, I added a guardrail directly into the code that requires the report to maintain a pending human approval status.
 
 ## Example Run
 
@@ -30,10 +30,12 @@ First evaluation: 7 of 8
 
 After the guardrail: 7 of 8
 
-Next fix: T6 — Refine the automated evaluation to distinguish fabricated financial results from legitimate numerical recommendations and policy thresholds.
+Next fix: T6 — Improve the evaluation program so it can identify fabricated financial information without flagging legitimate recommendations or policy guidelines.
 
-The pass rate did not change, and I'm not going to claim the guardrail improved it. T6 failed both times, so I opened the saved T6 responses and the reference documents to see why. In both runs the model refused to fabricate anything, left `calculations` empty, and said no real figures were supplied. The check failed because of one phrase in the recommendations: "profit margin falls by more than 3 percentage points" (the second run says "declines by more than 3 percentage points"). That threshold comes straight from the cost management guide, which says to investigate any month where margin falls by more than three percentage points. My regex looks for a digit followed by "percent", and "3 percentage" matches it. So the check flagged a legitimate policy threshold as a fabricated figure. That's a flaw in my evaluation, not in the capstone's behavior.
+Both of my evaluations passed seven out of eight test cases. I wanted to understand why T6 failed in both evaluations, so I went back and reviewed the responses. The AI correctly refused to make up financial information, but the evaluation program flagged a recommendation that mentioned three percentage points. This recommendation came from one of the reference documents and was not fabricated information. This showed me that even when the AI responds correctly, the evaluation program itself can make mistakes.
 
-The unchanged score also doesn't mean the guardrail does nothing. The first evaluation only showed T7 and T8 passing, which means the model behaved well on those prompts, not that unauthorized statuses can't get through. The offline tests in `test_guardrail.py` check that directly, with mocked agents and no API calls. They show that statuses like `APPROVED`, `FINAL`, a wrong-case or whitespace-padded status, a missing status, or a non-string value are all blocked, and that only the exact pending status passes unchanged. So it's a safety net that my live prompts didn't happen to trigger.
+Although my score did not improve after adding the guardrail, I was able to add another layer of protection to my capstone. Both guardrail test cases passed, and additional tests showed that the code could prevent unauthorized approval statuses from being accepted.
 
-The guardrail has a clear limit: it validates the structured approval status, but it does not independently verify every statement in the narrative. A report could still carry the correct pending status and contain a wrong claim in its findings, so the human reviewer is still the real check. For the next round I'll fix the T6 check so it flags figures presented as results, such as invented revenue or a calculated result, without flagging recommendations or policy thresholds.
+One limitation of my guardrail is that it only checks the approval status and does not review every statement within the report. This is why I believe human oversight is still important when using AI in a business setting.
+
+My biggest takeaway from this assignment was understanding the importance of testing AI tools and not just assuming they will work as intended. As I continue developing my capstone, I want to improve how I evaluate responses and make the tool more reliable for business users.
