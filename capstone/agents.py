@@ -15,6 +15,7 @@ that never contains the key.
 from __future__ import annotations
 
 import json
+import os
 import re
 import sys
 from pathlib import Path
@@ -24,7 +25,8 @@ import anthropic
 
 import calc_tools
 
-MODEL = "claude-sonnet-5"
+DEFAULT_MODEL = "claude-sonnet-5"
+MODEL = os.environ.get("CAPSTONE_MODEL") or DEFAULT_MODEL   # week-07/compare.py sets agents.MODEL per run
 MAX_TOKENS = 8000                  # per model call; the model's thinking counts toward this
 MAX_ANALYST_ITERATIONS = 4
 REQUIRED_KEYS = ("findings", "calculations", "recommendations", "limitations", "approval_status")

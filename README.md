@@ -12,3 +12,4 @@ This repository is for my GBUS 562 AI Language Models course. I'm currently work
 4. Week 4: an AI agent that prepares replies to HR emails using tools from an MCP server, built with Claude Code.
 5. Week 5: Used Claude Code to build a team of AI agents that analyzes supplier emails, checks for delays, and drafts responses to suppliers and customers.
 6. Week 6: an evaluation of my [capstone](capstone/) AI Business Performance & Operations Analyst, with eight test cases, a code-based human-approval output guardrail, and two saved evaluation runs, built with Claude Code. See [week-06](week-06/).
+7. Week 7: a model comparison of Claude Sonnet 5 and Claude Haiku 5.5 on my [capstone](capstone/), using the same eight test cases, measuring quality, cost, and response time from a saved run log. I selected Haiku 5.5 for deployment, built with Claude Code. See [week-07](week-07/).
