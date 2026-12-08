@@ -29,12 +29,15 @@ import argparse
 import json
 import sys
 import time
+from dataclasses import dataclass
 from pathlib import Path
+from typing import Callable
 
 import agents
 import data_loader
 import identity
 import kpis
+import report_checks
 import rag
 import runlog
 from agents import AnalysisError
@@ -86,15 +89,26 @@ def prepare_data(data: object) -> kpis.KpiReport:
     return kpis.compute_kpis(ds)
 
 
-def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | None = None,
-            data: object = None) -> dict:
-    """Run the four agents on one business request and return the report dict.
-    `data` is an optional path to a CSV/Excel file (or a data_loader.Dataset); with data, `request` may be empty.
-    Raises AnalysisError for an empty request, unusable data, API failures, or an unusable answer.
-    Pass an agents.Usage to read per-agent token counts afterwards. A request that used Claude tokens is appended
-    to the run log (runs/log.jsonl): the final report if it completed, or the error message if it failed (the
-    error is then re-raised). RunLogFailure (an AnalysisError carrying .report) is raised if a completed
-    request cannot be logged."""
+@dataclass
+class AnalysisResult:
+    """A finished analysis plus what it cost to produce (for the dashboard and the run history)."""
+    report: dict
+    model: str
+    input_tokens: int
+    output_tokens: int
+    seconds: float
+    by_agent: dict[str, dict[str, int]]
+    request: str                  # the full input the agents received (request + structured data block)
+    run_timestamp: str | None     # timestamp of the run-log record; None if nothing was logged
+
+
+def analyze_detailed(request: str | None, verbose: bool = False, usage: agents.Usage | None = None,
+                     data: object = None, categories: list[str] | None = None,
+                     on_step: Callable[[str], None] | None = None) -> AnalysisResult:
+    """Run the four agents on one business request. See analyze() for the rules; this also returns the model,
+    token totals, elapsed seconds and run-log timestamp. `categories` (names from kpis.ANALYSIS_CATEGORIES) limits
+    which KPIs are sent to the agents and adds a focus line; `on_step` receives a short progress message before
+    each stage (for a progress display)."""
     has_request = isinstance(request, str) and bool(request.strip())
     if not has_request and data is None:
         raise AnalysisError("The request is empty.")
@@ -106,24 +120,34 @@ def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | No
     def step(msg: str) -> None:
         if verbose:
             print(msg, file=sys.stderr, flush=True)
+        if on_step:
+            on_step(msg)
 
     precomputed: list[dict] = []
+    kpi_report: kpis.KpiReport | None = None
     agent_request = request
     if data is not None:                         # unusable data fails here, before any Claude call or log record
         kpi_report = prepare_data(data)
-        precomputed = kpi_report.to_log_entries()
-        agent_request = (f"{request}\n\n--- STRUCTURED DATA (validated) ---\n"
-                         f"{kpi_report.to_text()}")
+        try:
+            metric_keys = kpis.metric_keys_for(categories)
+        except ValueError as e:
+            raise AnalysisError(str(e)) from None
+        precomputed = kpi_report.to_log_entries(metric_keys=metric_keys)
+        focus = (f"\n\nFocus areas selected by the user: {', '.join(categories)}. Concentrate on these areas."
+                 if categories else "")
+        agent_request = (f"{request}{focus}\n\n--- STRUCTURED DATA (validated) ---\n"
+                         f"{kpi_report.to_text(metric_keys=metric_keys)}")
         step(f"[data] {kpi_report.dataset.name}: {len(kpi_report.dataset.frame)} rows, "
              f"{len(kpi_report.dataset.issues)} data-quality notes")
 
-    def log_run(output: str) -> None:
+    def log_run(output: str) -> dict | None:
         """Append the run record if this request used any Claude tokens. Totals are for this request only."""
         tokens_in, tokens_out = usage.totals()
         tokens_in, tokens_out = tokens_in - tokens_before[0], tokens_out - tokens_before[1]
         if tokens_in + tokens_out == 0:          # no Claude call was made (for example a fully mocked test)
-            return
-        runlog.append_run(agents.MODEL, agent_request, output, tokens_in, tokens_out, time.perf_counter() - started)
+            return None
+        return runlog.append_run(agents.MODEL, agent_request, output, tokens_in, tokens_out,
+                                 time.perf_counter() - started)
 
     try:
         try:
@@ -143,6 +167,10 @@ def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | No
         step("[4/4] Quality Assurance Reviewer")
         report = agents.qa_reviewer(agent_request, snippets, calc_log, analyst_notes, ops_notes, recs, usage)
         report = enforce_human_approval(report)
+        if report.get("findings") != [BLOCKED_MESSAGE]:                  # the guardrail's placeholder has nothing to check
+            report = report_checks.attach_validation(report, kpi_report)  # deterministic consistency checks (no AI)
+        if report.get("validation", {}).get("errors"):
+            step(f"[check] {report['validation']['errors']} consistency error(s) found in the report")
     except BaseException as exc:
         # The request may already have spent tokens (and money). Record it with the real failure as the output;
         # nothing is made up. A failure to write the record never hides the original error.
@@ -153,10 +181,25 @@ def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | No
         raise
 
     try:
-        log_run(json.dumps(report, ensure_ascii=False))
+        record = log_run(json.dumps(report, ensure_ascii=False))
     except runlog.RunLogError as e:
         raise RunLogFailure(f"{e} The report was produced but not logged.", report) from None
-    return report
+    tokens_in, tokens_out = usage.totals()
+    return AnalysisResult(report, agents.MODEL, tokens_in - tokens_before[0], tokens_out - tokens_before[1],
+                          round(time.perf_counter() - started, 1), {k: dict(v) for k, v in usage.by_agent.items()},
+                          agent_request, record["timestamp"] if record else None)
+
+
+def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | None = None,
+            data: object = None, categories: list[str] | None = None) -> dict:
+    """Run the four agents on one business request and return the report dict.
+    `data` is an optional path to a CSV/Excel file (or a data_loader.Dataset); with data, `request` may be empty.
+    Raises AnalysisError for an empty request, unusable data, API failures, or an unusable answer.
+    Pass an agents.Usage to read per-agent token counts afterwards. A request that used Claude tokens is appended
+    to the run log (runs/log.jsonl): the final report if it completed, or the error message if it failed (the
+    error is then re-raised). RunLogFailure (an AnalysisError carrying .report) is raised if a completed
+    request cannot be logged."""
+    return analyze_detailed(request, verbose, usage, data, categories).report
 
 
 def main() -> None:

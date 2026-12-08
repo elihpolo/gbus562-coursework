@@ -4,3 +4,6 @@ anthropic>=2.7,<3      # Claude API client
 chromadb>=1.5,<2       # RAG over the reference documents (default embedder uses onnxruntime)
 pandas>=3.1,<4         # CSV / Excel ingestion and the data frame
 openpyxl>=3.1,<4       # Excel (.xlsx) reading and writing
+streamlit>=1.68,<2     # the dashboard (capstone/app.py)
+plotly>=7.2,<8         # interactive charts
+fpdf2>=2.9,<3          # PDF report export (HTML and Markdown exports work without it)

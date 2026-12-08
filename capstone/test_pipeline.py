@@ -48,7 +48,7 @@ class Harness:
         self.status, self.log_path = status, log_path
         self.seen: dict[str, object] = {}
 
-    def __call__(self, request, **kwargs):
+    def __call__(self, request, detailed: bool = False, **kwargs):
         seen = self.seen
 
         def data_analyst(req, snippets, usage):
@@ -78,7 +78,7 @@ class Harness:
              mock.patch.object(agents, "qa_reviewer", side_effect=qa), \
              mock.patch.object(agents, "_get_client", side_effect=AssertionError("API must not be called")), \
              mock.patch.object(runlog, "LOG_PATH", self.log_path):
-            return analyst.analyze(request, **kwargs)
+            return (analyst.analyze_detailed if detailed else analyst.analyze)(request, **kwargs)
 
 
 class PipelineTestCase(unittest.TestCase):
@@ -97,7 +97,7 @@ class OutputStructureTests(PipelineTestCase):
     def test_free_text_request_is_unchanged(self):
         h = Harness(log_path=self.log)
         report = h("Revenue $100000, expenses $85000. Analyze profitability.")
-        self.assertEqual(set(report), KEYS)
+        self.assertEqual(set(report), KEYS | {"validation"})
         self.assertEqual(report["approval_status"], PENDING)
         self.assertEqual(h.seen["analyst_request"], "Revenue $100000, expenses $85000. Analyze profitability.")
         self.assertEqual(h.seen["qa_calc_log"], [{"tool": "profit", "inputs": {}, "result": {"profit": 1}}])
@@ -105,7 +105,7 @@ class OutputStructureTests(PipelineTestCase):
     def test_structured_data_reaches_agents_and_qa(self):
         h = Harness(log_path=self.log)
         report = h("Which store needs attention?", data=RETAIL)
-        self.assertEqual(set(report), KEYS)
+        self.assertEqual(set(report), KEYS | {"validation"})
         request = h.seen["analyst_request"]
         self.assertTrue(request.startswith("Which store needs attention?"))
         self.assertIn("--- STRUCTURED DATA (validated) ---", request)

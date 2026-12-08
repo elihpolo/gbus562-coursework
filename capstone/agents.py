@@ -30,6 +30,7 @@ SUPPORTED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5")      # priced in week
 # Override with the CAPSTONE_MODEL environment variable or analyst.py --model; week-07/compare.py sets agents.MODEL.
 MODEL = os.environ.get("CAPSTONE_MODEL") or DEFAULT_MODEL
 MAX_TOKENS = 8000                  # per model call; the model's thinking counts toward this
+QA_MAX_TOKENS = 16000              # the QA Reviewer writes the whole final report, so it gets a larger limit
 MAX_ANALYST_ITERATIONS = 4
 REQUIRED_KEYS = ("findings", "calculations", "recommendations", "limitations", "approval_status")
 
@@ -40,6 +41,10 @@ KEY_PATH = HERE.parent.parent / "API-Key.txt"      # the folder above the reposi
 
 class AnalysisError(Exception):
     """Any failure in the analysis: bad input, API trouble, or an unusable model answer."""
+
+
+class TruncatedAnswer(AnalysisError):
+    """The model stopped at its output limit, so the answer is incomplete. Never used as a result."""
 
 
 _client: anthropic.Anthropic | None = None
@@ -95,9 +100,10 @@ class Usage:
                   file=sys.stderr, flush=True)
 
 
-def _create(agent: str, usage: Usage, **kwargs: Any) -> Any:
+def _create(agent: str, usage: Usage, max_tokens: int | None = None, **kwargs: Any) -> Any:
+    limit = max_tokens or MAX_TOKENS
     try:
-        response = _get_client().messages.create(model=MODEL, max_tokens=MAX_TOKENS, **kwargs)
+        response = _get_client().messages.create(model=MODEL, max_tokens=limit, **kwargs)
     except anthropic.AuthenticationError:
         raise AnalysisError(f"{agent}: the API rejected the API key.") from None
     except anthropic.NotFoundError:
@@ -112,7 +118,8 @@ def _create(agent: str, usage: Usage, **kwargs: Any) -> Any:
         raise AnalysisError(f"{agent}: API error ({e.__class__.__name__}).") from None
     usage.add(agent, response)
     if response.stop_reason == "max_tokens":
-        raise AnalysisError(f"{agent}'s answer was cut off at max_tokens={MAX_TOKENS}.")
+        raise TruncatedAnswer(f"{agent}'s answer was cut off at max_tokens={limit}, so it is incomplete and was "
+                              "discarded. No partial report is shown; try a narrower focus or fewer categories.")
     return response
 
 
@@ -196,18 +203,21 @@ def check_shape(obj: dict) -> None:
             raise ValueError(f"'{k}' must be a list")
     if not isinstance(obj["approval_status"], str):
         raise ValueError("'approval_status' must be a string")
+    if "executive_summary" in obj and not isinstance(obj["executive_summary"], str):
+        raise ValueError("'executive_summary' must be a string when present")
 
 
 def qa_reviewer(request: str, snippets: str, calc_log: list[dict], analyst_notes: str, ops_notes: str,
                 recs: str, usage: Usage) -> dict:
     user = (f"Request:\n{request}\n\n"
-            f"Verified calculation results from the Python tools (JSON):\n{json.dumps(calc_log, indent=2)}\n\n"
+            f"Verified calculation results from the Python tools (JSON):\n{json.dumps(calc_log, separators=(",", ":"))}\n\n"
             f"Data Analyst output:\n{analyst_notes}\n\nOperations Analyst findings:\n{ops_notes}\n\n"
             f"Process Improvement Consultant recommendations:\n{recs}\n\nReference excerpts:\n{snippets}\n\n"
             "Reply with the final JSON object only.")
     messages: list[dict] = [{"role": "user", "content": user}]
     for attempt in (1, 2):
-        response = _create("qa_reviewer", usage, system=read_prompt("qa_reviewer"), messages=messages)
+        response = _create("qa_reviewer", usage, max_tokens=QA_MAX_TOKENS, system=read_prompt("qa_reviewer"),
+                           messages=messages)
         text = _text(response)
         try:
             obj = extract_json(text)

@@ -21,6 +21,8 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+import pandas as pd
+
 import calc_tools
 from data_loader import Dataset
 
@@ -64,6 +66,23 @@ ROW_METRICS: tuple[tuple[str, str, str, dict[str, str], str], ...] = (
 LABELS = {key: label for key, label, *_ in ROW_METRICS}
 
 GROWTH_SERIES = ("revenue", "expenses", "profit")
+YOY_STEP = {"monthly": 12, "quarterly": 4, "annual": 1}      # periods between a period and its prior-year counterpart
+
+# Printed in the agents' input (and given to the QA Reviewer) so that signs and growth terms are never guessed.
+BUDGET_CONVENTION = (
+    "BUDGET VARIANCE SIGN CONVENTION: every variance = actual minus budget. revenue_variance and "
+    "revenue_variance_percent: NEGATIVE = revenue BELOW budget (unfavorable), POSITIVE = ABOVE budget (favorable). "
+    "expense_variance and expense_variance_percent: NEGATIVE = expenses UNDER budget (favorable), POSITIVE = expenses "
+    "OVER budget (unfavorable). Example: expense_variance_percent=-0.36 means expenses were 0.36% UNDER budget.")
+GROWTH_CONVENTION = (
+    "GROWTH TERMS: 'latest' (e.g. revenue_change_latest_percent) = the last period versus the period just before it "
+    "(period-over-period). 'overall' (e.g. profit_change_overall_percent) = the first period versus the last period "
+    "of the data shown (first-to-last); it is NOT year-over-year. 'yoy' (e.g. revenue_change_yoy_percent) = the latest "
+    "period versus the same period one year earlier. Use these terms exactly; never call a first-to-last or "
+    "period-over-period change 'year-over-year' or 'annual' growth.")
+PER_EMPLOYEE_CONVENTION = (
+    "revenue_per_employee in a per-period row is that single period's revenue per employee; in the Totals line it is "
+    "revenue for all periods shown divided by average headcount. The two are not comparable.")
 
 
 @dataclass
@@ -85,6 +104,8 @@ class EntityKpis:
     growth: dict[str, Cell]
     growth_basis: dict[str, str]
     notes: list[str] = field(default_factory=list)
+    totals_inputs: dict[str, float] = field(default_factory=dict)     # summed inputs (NaN = incomplete), for display
+    raw: list[dict] = field(default_factory=list)                     # the per-period input rows, for charts
 
 
 @dataclass
@@ -94,7 +115,7 @@ class KpiReport:
 
     # -- rendering ----------------------------------------------------------------------------------
 
-    def to_text(self, max_periods: int = MAX_PERIODS_SHOWN) -> str:
+    def to_text(self, max_periods: int = MAX_PERIODS_SHOWN, metric_keys: list[str] | None = None) -> str:
         ds = self.dataset
         periods = sorted(set(ds.frame["period"]), key=lambda p: ds.frame.loc[ds.frame["period"] == p, "ordinal"].iloc[0])
         lines = [f"DATASET: {ds.name} ({ds.source}); {ds.granularity} periods {periods[0]} to {periods[-1]} "
@@ -109,28 +130,90 @@ class KpiReport:
             lines.append(f"  - ... {len(shown_issues) - MAX_ISSUES_SHOWN} more issues not shown")
         lines.append("All figures below were computed and validated by deterministic Python tools. Dollar amounts "
                      "are in dollars; metrics ending in (%) are percentages. n/a = not calculable.")
+        lines += self.conventions()
         for e in self.entities:
-            lines += ["", f"=== {e.name} ==="] + _entity_text(e, max_periods)
+            lines += ["", f"=== {e.name} ==="] + _entity_text(e, max_periods, metric_keys)
         return "\n".join(lines)
 
-    def to_log_entries(self, max_periods: int = MAX_PERIODS_SHOWN) -> list[dict]:
+    def has_yoy(self) -> bool:
+        """True if at least one entity has a calculable year-over-year growth figure."""
+        return any(c.ok for e in self.entities for k, c in e.growth.items() if k.endswith("_yoy_percent"))
+
+    def conventions(self) -> list[str]:
+        """Sign and terminology rules printed with the data, so the agents never have to guess them."""
+        ds = self.dataset
+        periods = sorted(set(ds.frame["period"]), key=lambda p: ds.frame.loc[ds.frame["period"] == p, "ordinal"].iloc[0])
+        if self.has_yoy():
+            yoy = ("YEAR-OVER-YEAR: calculated (keys ending _yoy_percent) for the latest period versus the same period "
+                   "one year earlier.")
+        else:
+            yoy = (f"YEAR-OVER-YEAR: NOT CALCULABLE. The data covers {len(periods)} {ds.granularity} period(s), "
+                   f"{periods[0]} to {periods[-1]}, with no prior-year counterpart. Do not describe any change as "
+                   "year-over-year, annual or compared with last year.")
+        return ["CONVENTIONS (apply exactly):", "  - " + BUDGET_CONVENTION, "  - " + GROWTH_CONVENTION, "  - " + yoy,
+                "  - " + PER_EMPLOYEE_CONVENTION]
+
+    def to_log_entries(self, max_periods: int = MAX_PERIODS_SHOWN, metric_keys: list[str] | None = None) -> list[dict]:
         """One entry in the format of the Data Analyst's tool-call log, for the QA Reviewer."""
         result: dict = {}
         for e in self.entities:
             shown = e.periods[-max_periods:]
             result[e.name] = {
-                "periods": {p: _ok_values(cells) for p, cells in shown},
-                "totals_all_periods": _ok_values(e.totals),
+                "periods": {p: _ok_values(cells, metric_keys) for p, cells in shown},
+                "totals_all_periods": _ok_values(e.totals, metric_keys),
                 "growth": {k: {"basis": e.growth_basis.get(k, ""), "value": c.value}
                            for k, c in e.growth.items() if c.ok},
             }
         ds = self.dataset
+        result["conventions"] = self.conventions()
         return [{"tool": "python_kpi_engine", "inputs": {"dataset": ds.name, "source": ds.source,
                                                          "rows_used": len(ds.frame)}, "result": result}]
 
 
-def _ok_values(cells: dict[str, Cell]) -> dict[str, float]:
-    return {k: c.value for k, c in cells.items() if c.ok}
+    # -- tables for the dashboard --------------------------------------------------------------------
+
+    def to_frame(self) -> pd.DataFrame:
+        """Long table of every calculable per-period metric: entity, period, metric, label, value."""
+        rows = [{"entity": e.name, "period": p, "metric": k, "label": LABELS[k], "value": c.value}
+                for e in self.entities for p, cells in e.periods for k, c in cells.items() if c.ok]
+        return pd.DataFrame(rows, columns=["entity", "period", "metric", "label", "value"])
+
+    def entity(self, name: str) -> EntityKpis | None:
+        return next((e for e in self.entities if e.name == name), None)
+
+    def headline_entity(self) -> EntityKpis:
+        """The consolidated view when there is one, otherwise the only entity."""
+        return self.entity(CONSOLIDATED) or self.entities[0]
+
+
+# Analysis categories the user can select; each limits which metrics are sent to the agents.
+ANALYSIS_CATEGORIES: dict[str, list[str] | None] = {
+    "Profitability": ["profit", "profit_margin_percent", "expense_ratio_percent", "gross_profit", "gross_margin_percent"],
+    "Labor & Productivity": ["labor_cost_percent", "revenue_per_employee", "revenue_per_labor_hour",
+                             "units_per_labor_hour", "cost_per_unit"],
+    "Budget Performance": ["revenue_variance", "revenue_variance_percent", "expense_variance", "expense_variance_percent"],
+    "Customer & Capacity": ["revenue_per_customer", "capacity_utilization_percent"],
+    "Growth & Trends": ["profit", "profit_margin_percent"],
+    "Process Improvement": None,                     # None = every metric
+}
+
+
+def metric_keys_for(categories: list[str] | None) -> list[str] | None:
+    """The union of the selected categories' metrics, or None (all metrics) if none are selected."""
+    if not categories:
+        return None
+    keys: list[str] = []
+    for c in categories:
+        if c not in ANALYSIS_CATEGORIES:
+            raise ValueError(f"unknown analysis category {c!r}")
+        if ANALYSIS_CATEGORIES[c] is None:
+            return None
+        keys += [k for k in ANALYSIS_CATEGORIES[c] if k not in keys]
+    return [k for k, *_ in ROW_METRICS if k in keys]
+
+
+def _ok_values(cells: dict[str, Cell], keys: list[str] | None = None) -> dict[str, float]:
+    return {k: c.value for k, c in cells.items() if c.ok and (keys is None or k in keys)}
 
 
 def _fmt(v: float | None) -> str:
@@ -140,23 +223,24 @@ def _fmt(v: float | None) -> str:
     return text if text not in ("-0", "") else "0"
 
 
-def _entity_text(e: EntityKpis, max_periods: int) -> list[str]:
+def _entity_text(e: EntityKpis, max_periods: int, metric_keys: list[str] | None = None) -> list[str]:
     shown = e.periods[-max_periods:]
-    keys = [k for k, *_ in ROW_METRICS if any(cells[k].ok for _, cells in shown)]
+    wanted = [k for k, *_ in ROW_METRICS if metric_keys is None or k in metric_keys]
+    keys = [k for k in wanted if any(cells[k].ok for _, cells in shown)]
     lines = []
     if keys:
         head = f"Per-period metrics (latest {len(shown)} of {len(e.periods)} periods):"
         lines += [head, "| period | " + " | ".join(keys) + " |", "|" + "---|" * (len(keys) + 1)]
         for p, cells in shown:
             lines.append(f"| {p} | " + " | ".join(_fmt(cells[k].value) for k in keys) + " |")
-    total_ok = [f"{k}={_fmt(c.value)}" for k, c in e.totals.items() if c.ok]
+    total_ok = [f"{k}={_fmt(c.value)}" for k, c in e.totals.items() if c.ok and k in wanted]
     if total_ok:
         lines.append(f"Totals over all {len(e.periods)} periods (headcount = average): " + "; ".join(total_ok))
     growth_ok = [f"{k} [{e.growth_basis.get(k, '')}]={_fmt(c.value)}" for k, c in e.growth.items() if c.ok]
     if growth_ok:
-        lines.append("Growth (percent change): " + "; ".join(growth_ok))
+        lines.append("Growth (percent change; the basis of each figure is in brackets): " + "; ".join(growth_ok))
     never = {}
-    for k, *_ in ROW_METRICS:
+    for k in wanted:
         if not any(cells[k].ok for _, cells in e.periods):
             reasons = {cells[k].reason for _, cells in e.periods if cells[k].reason}
             never[k] = sorted(reasons)[0] if reasons else "not calculable"
@@ -203,7 +287,8 @@ def _change(old: float | None, new: float | None, what: str) -> Cell:
     return Cell(out["percent_change"], "", {"old": old, "new": new})
 
 
-def _entity_kpis(name: str, rows: list[dict], absent: set[str], numeric: list[str]) -> EntityKpis:
+def _entity_kpis(name: str, rows: list[dict], absent: set[str], numeric: list[str],
+                 yoy_step: int | None = None) -> EntityKpis:
     """rows: dicts with period, ordinal and the numeric fields (NaN = missing), already sorted by ordinal."""
     periods = [(r["period"], row_metrics(r, absent)) for r in rows]
 
@@ -228,18 +313,29 @@ def _entity_kpis(name: str, rows: list[dict], absent: set[str], numeric: list[st
     if len(rows) >= 2:
         last, prev = rows[-1], rows[-2]
         consecutive = last["ordinal"] - prev["ordinal"] == 1
-        basis["latest"] = f"{last['period']} vs {prev['period']}"
-        basis["overall"] = f"{rows[0]['period']} to {last['period']}"
+        basis["latest"] = f"{last['period']} vs {prev['period']} (period-over-period)"
+        basis["overall"] = f"{rows[0]['period']} to {last['period']} (first-to-last, not year-over-year)"
         for s in GROWTH_SERIES:
             growth[f"{s}_change_latest_percent"] = (
                 _change(series[s][-2], series[s][-1], s) if consecutive
                 else Cell(None, f"{s}: the last two reported periods are not consecutive"))
             growth[f"{s}_change_overall_percent"] = _change(series[s][0], series[s][-1], s)
     basis_by_key = {k: basis["latest" if "latest" in k else "overall"] for k in growth}
+    if len(rows) >= 2 and yoy_step:                  # year-over-year: latest period vs the same period a year earlier
+        last = rows[-1]
+        prior_i = next((i for i, r in enumerate(rows) if r["ordinal"] == last["ordinal"] - yoy_step), None)
+        for s_ in GROWTH_SERIES:
+            key = f"{s_}_change_yoy_percent"
+            if prior_i is None:
+                growth[key] = Cell(None, f"{s_}: no prior-year period in the data, so year-over-year growth is not "
+                                         "calculable")
+            else:
+                growth[key] = _change(series[s_][prior_i], series[s_][-1], s_)
+                basis_by_key[key] = f"{last['period']} vs {rows[prior_i]['period']} (year-over-year)"
     notes: list[str] = []
     if any(b["ordinal"] - a["ordinal"] != 1 for a, b in zip(rows, rows[1:])):
         notes.append("Some periods are missing, so totals cover only the periods reported.")
-    return EntityKpis(name, periods, totals, growth, basis_by_key, notes)
+    return EntityKpis(name, periods, totals, growth, basis_by_key, notes, totals_in, rows)
 
 
 def compute_kpis(ds: Dataset) -> KpiReport:
@@ -250,7 +346,8 @@ def compute_kpis(ds: Dataset) -> KpiReport:
     frame = ds.frame.sort_values(["entity", "ordinal"], kind="stable")
     by_entity = {e: g.to_dict("records") for e, g in frame.groupby("entity", sort=False)}
     ordered = {e: by_entity[e] for e in ds.entities}
-    entities = [_entity_kpis(e, rows, absent, numeric) for e, rows in ordered.items()]
+    step = YOY_STEP.get(ds.granularity or "")
+    entities = [_entity_kpis(e, rows, absent, numeric, step) for e, rows in ordered.items()]
 
     if len(ordered) > 1:
         common = set.intersection(*({r["ordinal"] for r in rows} for rows in ordered.values()))
@@ -263,7 +360,7 @@ def compute_kpis(ds: Dataset) -> KpiReport:
                 row[f] = float("nan") if any(math.isnan(v) for v in vals) else sum(vals)
             merged.append(row)
         if merged:
-            consolidated = _entity_kpis(CONSOLIDATED, merged, absent, numeric)
+            consolidated = _entity_kpis(CONSOLIDATED, merged, absent, numeric, step)
             consolidated.notes.append(
                 "Consolidated by adding the entities' amounts, counts and headcount within each period (only periods "
                 "where every entity reported, and only fields every entity has); ratios are recomputed from those "

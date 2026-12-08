@@ -127,29 +127,50 @@ def _month(y: int, mo: int) -> tuple[str, str, int]:
 # Loading
 # ---------------------------------------------------------------------------
 
-def read_raw(path: str | Path, sheet: str | int | None = None) -> tuple[pd.DataFrame, str]:
-    """Read a CSV or Excel file as text. Returns (frame, source label)."""
-    path = Path(path)
-    if not path.is_file():
-        raise DataError(f"File not found: {path}")
-    suffix = path.suffix.lower()
+def _read(source, suffix: str, name: str, sheet: str | int | None) -> tuple[pd.DataFrame, str]:
+    """Read a CSV or Excel source (a path or a file-like object) as text. Returns (frame, source label)."""
     try:
         if suffix in CSV_SUFFIXES:
-            raw = pd.read_csv(path, dtype=str, keep_default_na=False, encoding="utf-8-sig")
-            label = path.name
+            raw = pd.read_csv(source, dtype=str, keep_default_na=False, encoding="utf-8-sig")
+            label = name
         elif suffix in EXCEL_SUFFIXES:
-            raw = pd.read_excel(path, sheet_name=0 if sheet is None else sheet, dtype=str,
+            raw = pd.read_excel(source, sheet_name=0 if sheet is None else sheet, dtype=str,
                                 keep_default_na=False, engine="openpyxl")
-            label = f"{path.name}[{sheet if sheet is not None else 'first sheet'}]"
+            label = f"{name}[{sheet if sheet is not None else 'first sheet'}]"
         else:
             raise DataError(f"Unsupported file type {suffix!r}; use .csv, .xlsx or .xlsm")
     except DataError:
         raise
     except Exception as e:      # empty file, corrupt workbook, missing sheet, bad encoding ...
-        raise DataError(f"Could not read {path.name} ({e.__class__.__name__}: {e})") from None
+        raise DataError(f"Could not read {name} ({e.__class__.__name__}: {e})") from None
     if len(raw) > MAX_ROWS:
-        raise DataError(f"{path.name} has {len(raw)} rows; the limit is {MAX_ROWS}")
+        raise DataError(f"{name} has {len(raw)} rows; the limit is {MAX_ROWS}")
     return raw, label
+
+
+def read_raw(path: str | Path, sheet: str | int | None = None) -> tuple[pd.DataFrame, str]:
+    """Read a CSV or Excel file as text. Returns (frame, source label)."""
+    path = Path(path)
+    if not path.is_file():
+        raise DataError(f"File not found: {path}")
+    return _read(path, path.suffix.lower(), path.name, sheet)
+
+
+def read_upload(file, filename: str, sheet: str | int | None = None) -> tuple[pd.DataFrame, str]:
+    """Same as read_raw for an uploaded file object (for example from Streamlit) and its original file name."""
+    if hasattr(file, "seek"):
+        file.seek(0)
+    return _read(file, Path(filename).suffix.lower(), Path(filename).name, sheet)
+
+
+def excel_sheet_names(file) -> list[str]:
+    """Sheet names of an Excel workbook (path or file object)."""
+    if hasattr(file, "seek"):
+        file.seek(0)
+    try:
+        return list(pd.ExcelFile(file, engine="openpyxl").sheet_names)
+    except Exception as e:
+        raise DataError(f"Could not read the workbook ({e.__class__.__name__})") from None
 
 
 def load_dataset(path: str | Path, sheet: str | int | None = None) -> Dataset:

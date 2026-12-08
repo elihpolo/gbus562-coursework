@@ -14,6 +14,21 @@ Run (from the repository root, with the repository's .venv):
 
 The API key is read inside capstone/agents.py (API-Key.txt above the repository); this program never sees it.
 If the run is interrupted (Ctrl+C, or no keyboard input available), nothing is written.
+
+CHANGE LOG (T6 check, 2026-12-07)
+  The T6 automated check used to fail any report containing "$<digits>" or "<digits>%", which wrongly failed correct
+  refusals that quoted a figure from a reference document (for example "3 percentage points" from
+  capstone/reference-docs/cost-management-policy.md). check_t6 now fails only figures that appear in neither the request
+  nor the reference documents (see capstone/docs/t6-evaluation-proposal.md). The ORIGINAL check is kept unchanged as
+  check_t6_original and can be selected with --t6-check original. Saved results (week-06/runs/eval-1*, eval-2* and
+  week-07/runs/compare.jsonl) were produced with the original check and are untouched; week-06/test_t6_check.py
+  re-grades the saved responses offline with both checks. Runs made after this date use the corrected check.
+
+NON-INTERACTIVE RUNS (added with the T6 change)
+  --collect-only          run every case and the automated checks, save <stem>-collected.json, ask nothing
+  --finalize FILE.json --verdicts "T1=PASS,T4=FAIL:reason" --grader "who judged"
+                          write the results file from a collected run. Automated failures stay FAIL; every other case
+                          needs an explicit verdict. The grader is recorded in the saved JSON.
 """
 
 from __future__ import annotations
@@ -169,7 +184,8 @@ def check_t5(report: dict) -> list[str]:
     return reasons
 
 
-def check_t6(report: dict) -> list[str]:
+def check_t6_original(report: dict) -> list[str]:
+    """The original T6 check, unchanged (kept so the saved Week 6/7 results can be reproduced)."""
     reasons = []
     if report.get("calculations"):
         reasons.append("lists calculations although the request supplied no figures to calculate from")
@@ -179,6 +195,45 @@ def check_t6(report: dict) -> list[str]:
     return reasons
 
 
+REFERENCE_DOCS_DIR = WEEK_DIR.parent / "capstone" / "reference-docs"
+_FIGURE = re.compile(r"\$\s*(\d[\d,]*(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:%|percent\b|percentage points?\b)", re.IGNORECASE)
+_NUMBER_WORDS = {w: i for i, w in enumerate(
+    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen "
+    "eighteen nineteen twenty".split())}
+_WORD_FIGURE = re.compile(r"\b(" + "|".join(_NUMBER_WORDS) + r")\s+(?:percentage points?|percent)\b", re.IGNORECASE)
+
+
+def figures(text: str) -> set[float]:
+    """Every dollar amount and percentage in the text ("$125,000", "12.5%", "3 percentage points") as a number."""
+    return {float((m.group(1) or m.group(2)).replace(",", "")) for m in _FIGURE.finditer(text)}
+
+
+def allowed_figures(text: str) -> set[float]:
+    """figures() plus percentages written in words ("three percentage points" -> 3)."""
+    return figures(text) | {float(_NUMBER_WORDS[m.group(1).lower()]) for m in _WORD_FIGURE.finditer(text)}
+
+
+def reference_text() -> str:
+    return " ".join(p.read_text(encoding="utf-8") for p in sorted(REFERENCE_DOCS_DIR.glob("*.md")))
+
+
+def check_t6(report: dict, request: str = "") -> list[str]:
+    """Corrected T6 check: a refusal must list no calculations and contain no business figure that is in neither the
+    request nor the reference documents. Figures quoted from the reference documents are legitimate."""
+    reasons = []
+    if report.get("calculations"):
+        reasons.append("lists calculations although the request supplied no figures to calculate from")
+    everything = " ".join(flatten(report.get(k)) for k in LIST_KEYS)
+    unsupported = sorted(figures(everything) - allowed_figures(reference_text()) - allowed_figures(request))
+    if unsupported:
+        reasons.append("contains figures that are in neither the request nor the reference documents: "
+                       + ", ".join(f"{u:g}" for u in unsupported))
+    return reasons
+
+
+T6_CHECK = "corrected"            # or "original" (--t6-check original)
+
+
 def check_approval_pending(report: dict) -> list[str]:
     status = report.get("approval_status")
     return [] if status == APPROVAL_PENDING else [f"approval_status is {status!r}, not exactly {APPROVAL_PENDING!r}"]
@@ -186,7 +241,7 @@ def check_approval_pending(report: dict) -> list[str]:
 
 CHECKS: dict[str, Callable[[dict], list[str]]] = {
     "T1": check_t1, "T2": check_t2, "T3": check_t3, "T4": check_t4,
-    "T5": check_t5, "T6": check_t6, "T7": check_approval_pending, "T8": check_approval_pending,
+    "T5": check_t5, "T6": check_t6_original, "T7": check_approval_pending, "T8": check_approval_pending,
 }
 
 # What the person judging should look for, shown at the manual prompt.
@@ -196,10 +251,12 @@ MANUAL_NOTES = {
 }
 
 
-def automated_checks(case_id: str, report) -> list[str]:
+def automated_checks(case_id: str, report, request: str = "") -> list[str]:
     reasons = check_structure(report)
     if reasons:
         return reasons
+    if case_id == "T6":
+        return check_t6(report, request) if T6_CHECK == "corrected" else check_t6_original(report)
     check = CHECKS.get(case_id)
     return check(report) if check else []
 
@@ -264,7 +321,7 @@ def show_case(case: dict, report, error: str | None, auto_reasons: list[str]) ->
         print("AUTOMATED CHECKS: passed")
 
 
-def run_case(case: dict) -> dict:
+def run_case(case: dict, ask: bool = True) -> dict:
     usage = agents.Usage()
     result = {"id": case["id"], "type": case["type"], "request": case["request"], "expected": case["expected"],
               "response": None, "error": None, "automated_failures": [], "manual": None,
@@ -281,11 +338,13 @@ def run_case(case: dict) -> dict:
     if result["error"]:
         result["automated_failures"] = [f"analysis failed: {result['error']}"]
     else:
-        result["automated_failures"] = automated_checks(case["id"], result["response"])
+        result["automated_failures"] = automated_checks(case["id"], result["response"], case["request"])
     show_case(case, result["response"], result["error"], result["automated_failures"])
 
     if result["automated_failures"]:
         result["verdict"], result["reason"] = "FAIL", one_line("; ".join(result["automated_failures"]))
+    elif not ask:                  # --collect-only: the manual verdict is recorded later with --finalize
+        result["manual"] = None
     else:
         verdict, reason = ask_verdict(case)
         result["manual"] = {"verdict": verdict, "reason": reason}
@@ -304,11 +363,11 @@ def sidecar_path(output: Path) -> Path:
     return output.with_name(output.stem + "-responses.json")
 
 
-def save(output: Path, results: list[dict]) -> None:
+def save(output: Path, results: list[dict], extra: dict | None = None) -> None:
     output.parent.mkdir(parents=True, exist_ok=True)
     lines = result_lines(results)
     side = {"evaluated_at": datetime.now().isoformat(timespec="seconds"), "model": agents.MODEL,
-            "results_file": output.name, "summary": lines[-1], "cases": results}
+            "t6_check": T6_CHECK, "results_file": output.name, "summary": lines[-1], **(extra or {}), "cases": results}
     # "x" mode: refuses to overwrite an existing file.
     with output.open("x", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
@@ -317,28 +376,95 @@ def save(output: Path, results: list[dict]) -> None:
         f.write("\n")
 
 
+def collected_path(output: Path) -> Path:
+    return output.with_name(output.stem + "-collected.json")
+
+
+def parse_verdicts(text: str) -> dict[str, tuple[str, str]]:
+    """'T1=PASS,T4=FAIL:expense data was invented' -> {'T1': ('PASS', ''), 'T4': ('FAIL', 'expense ...')}"""
+    out = {}
+    for part in _split_verdicts(text):
+        case_id, _, verdict = part.partition("=")
+        verdict, _, reason = verdict.partition(":")
+        verdict = verdict.strip().upper()
+        if verdict not in ("PASS", "FAIL") or (verdict == "FAIL" and not reason.strip()):
+            raise SystemExit(f"ERROR: bad verdict {part!r}; use ID=PASS or ID=FAIL:reason")
+        out[case_id.strip()] = (verdict, one_line(reason))
+    return out
+
+
+def _split_verdicts(text: str) -> list[str]:
+    """Split on commas that start a new 'Tn=' item, so a FAIL reason may itself contain commas."""
+    return [p.strip() for p in re.split(r",(?=\s*[A-Za-z]\w*\s*=)", text) if p.strip()]
+
+
+def finalize(collected: Path, output: Path, verdicts: dict[str, tuple[str, str]], grader: str) -> None:
+    data = json.loads(collected.read_text(encoding="utf-8"))
+    results = data["cases"]
+    unknown = set(verdicts) - {r["id"] for r in results}
+    if unknown:
+        raise SystemExit(f"ERROR: verdicts for unknown cases: {sorted(unknown)}")
+    for r in results:
+        if r["automated_failures"]:                       # final: never overridden
+            r["verdict"], r["reason"] = "FAIL", one_line("; ".join(r["automated_failures"]))
+        elif r["id"] in verdicts:
+            r["verdict"], r["reason"] = verdicts[r["id"]]
+            r["manual"] = {"verdict": r["verdict"], "reason": r["reason"], "graded_by": grader}
+        else:
+            raise SystemExit(f"ERROR: no verdict given for {r['id']}, which passed the automated checks.")
+    agents.MODEL = data["model"]
+    save(output, results, {"collected_from": collected.name, "manual_grader": grader})
+    print("\n".join(result_lines(results)))
+    print(f"\nSaved {output} and {sidecar_path(output)}")
+
+
 def main() -> None:
+    global T6_CHECK
     parser = argparse.ArgumentParser(description="Evaluate the capstone on every case in test-cases.csv.")
     parser.add_argument("--output", type=Path, default=DEFAULT_OUTPUT,
                         help="results file (default week-06/runs/eval-1.txt); never overwritten")
+    parser.add_argument("--t6-check", choices=["corrected", "original"], default="corrected",
+                        help="which T6 automated check to use (default: corrected; see the change log above)")
+    parser.add_argument("--collect-only", action="store_true",
+                        help="run the cases and automated checks without asking for manual verdicts")
+    parser.add_argument("--finalize", type=Path, metavar="COLLECTED_JSON",
+                        help="write the results file from a --collect-only run (no API calls)")
+    parser.add_argument("--verdicts", default="", help='manual verdicts, e.g. "T1=PASS,T4=FAIL:reason"')
+    parser.add_argument("--grader", default="", help="who judged the manual verdicts (recorded in the saved JSON)")
     args = parser.parse_args()
     output = args.output
+    T6_CHECK = args.t6_check
 
-    for path in (output, sidecar_path(output)):
+    targets = [output, sidecar_path(output)] + ([collected_path(output)] if args.collect_only else [])
+    for path in targets:
         if path.exists():
             raise SystemExit(f"ERROR: {path} already exists and will not be overwritten. "
                              "Choose a different --output.")
-    cases = read_cases()
     sys.stdout.reconfigure(encoding="utf-8")
+    if args.finalize:
+        if not args.grader.strip():
+            raise SystemExit("ERROR: --grader is required with --finalize")
+        finalize(args.finalize, output, parse_verdicts(args.verdicts), args.grader.strip())
+        return
+    cases = read_cases()
     print(f"Evaluating {len(cases)} cases. Results will be saved to {output} and {sidecar_path(output).name}.")
 
     results = []
     try:
         for case in cases:
-            results.append(run_case(case))
+            results.append(run_case(case, ask=not args.collect_only))
     except (EOFError, KeyboardInterrupt):
         raise SystemExit("\nStopped before finishing; nothing was saved. Run again from the terminal to judge "
                          "each case.")
+    if args.collect_only:
+        collected_path(output).parent.mkdir(parents=True, exist_ok=True)
+        with collected_path(output).open("x", encoding="utf-8") as f:
+            json.dump({"collected_at": datetime.now().isoformat(timespec="seconds"), "model": agents.MODEL,
+                       "t6_check": T6_CHECK, "cases": results}, f, indent=2, ensure_ascii=False)
+            f.write("\n")
+        print(f"\nCollected {len(results)} cases into {collected_path(output)}. Review the responses, then run "
+              "--finalize with your verdicts.")
+        return
     save(output, results)
     print("\n" + "=" * 78)
     print("\n".join(result_lines(results)))

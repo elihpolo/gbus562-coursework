@@ -53,7 +53,8 @@ class GuardrailTests(unittest.TestCase):
 
     def test_pending_passes_unchanged(self):
         out = run_analyze(PENDING)
-        self.assertEqual(out, model_report(PENDING))
+        self.assertEqual({k: v for k, v in out.items() if k != "validation"}, model_report(PENDING))
+        self.assertEqual(out["validation"]["errors"], 0)             # code-added consistency check, no problems
 
     def test_approved_is_blocked(self):
         self.assert_blocked(run_analyze("APPROVED"))

@@ -1,0 +1,24 @@
+# BusinessIQ AI: Streamlit settings. Streamlit reads this file from the folder where `streamlit run` is started
+# (the repository root). Colors use supported theme options rather than CSS overrides.
+[theme]
+base = "light"
+primaryColor = "#4F7CAC"
+backgroundColor = "#F1F5F9"
+secondaryBackgroundColor = "#FFFFFF"
+textColor = "#1E293B"
+font = "sans serif"
+
+[theme.sidebar]
+backgroundColor = "#0B1F3A"
+secondaryBackgroundColor = "#16325A"
+textColor = "#E8EEF5"
+primaryColor = "#A9C1DB"
+
+[client]
+toolbarMode = "viewer"        # hides the Deploy button and developer menu entries
+
+[browser]
+gatherUsageStats = false
+
+[server]
+headless = false

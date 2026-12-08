@@ -3,4 +3,4 @@
 NAME = "BusinessIQ AI"
 SUBTITLE = "Intelligent Business Performance & Operations Analyst"
 FULL_NAME = f"{NAME} — {SUBTITLE}"
-VERSION = "0.1.0"          # Phase 1: foundation and data processing
+VERSION = "0.3.0"          # Phase 3: refined interface (Phase 1 foundation, Phase 2 dashboard)
