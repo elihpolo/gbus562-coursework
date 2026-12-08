@@ -1,19 +1,26 @@
-"""AI Business Performance & Operations Analyst: four sequential Claude agents.
+"""BusinessIQ AI: four sequential Claude agents over free-text requests and structured business data.
 
   Data Analyst -> Business Operations Analyst -> Process Improvement Consultant -> QA Reviewer
 
-Python does the arithmetic (calc_tools.py), prompts/ hold each agent's instructions, and a simple RAG
-step (rag.py) retrieves fictional reference excerpts. The human-approval requirement is in the prompts and is enforced in code by enforce_human_approval().
+Python does the arithmetic (calc_tools.py, kpis.py), prompts/ hold each agent's instructions, and a simple
+RAG step (rag.py) retrieves fictional reference excerpts. Structured data (CSV/Excel) is loaded and
+validated by data_loader.py; its KPIs are computed in Python and handed to the agents. The human-approval
+requirement is in the prompts and is enforced in code by enforce_human_approval(). Every request that uses
+Claude tokens appends one record to runs/log.jsonl (runlog.py), whether it completes or fails.
 
 Run (from the repository root, with the repository's .venv):
     .venv\\Scripts\\python.exe capstone\\analyst.py --request "Revenue stayed at $100000 while expenses rose from $70000 to $85000. Analyze profitability."
+    .venv\\Scripts\\python.exe capstone\\analyst.py --data capstone\\sample-data\\retail-harborview.csv
+    .venv\\Scripts\\python.exe capstone\\analyst.py --data FILE --validate-only     (offline: no API call, no cost)
+    add --model claude-sonnet-5 to use another model (default claude-haiku-5-5)
 
 Prints one JSON object (findings, calculations, recommendations, limitations, approval_status) to stdout;
 progress and token counts go to stderr. Exit code 1 with a message on stderr if the analysis fails.
 
 From Python (e.g. the Week 6 evaluation):
     sys.path.insert(0, "capstone"); from analyst import analyze, AnalysisError
-    report = analyze("...")        # a dict; raises AnalysisError on failure
+    report = analyze("...")                         # a dict; raises AnalysisError on failure
+    report = analyze("...", data="file.csv")        # structured data plus an optional request
 """
 
 from __future__ import annotations
@@ -21,18 +28,34 @@ from __future__ import annotations
 import argparse
 import json
 import sys
+import time
+from pathlib import Path
 
 import agents
+import data_loader
+import identity
+import kpis
 import rag
+import runlog
 from agents import AnalysisError
 
 
 APPROVAL_PENDING = "PENDING_HUMAN_APPROVAL"
+DEFAULT_DATA_REQUEST = ("Analyze the business performance shown in the structured data below and recommend "
+                        "practical improvements.")
 
 BLOCKED_MESSAGE = ("This report was blocked by an output guardrail: it did not carry the required status "
                    f"{APPROVAL_PENDING}. Verified human approval is required before any report is final. "
                    "This prototype has no trusted approval mechanism, so approval claims in a request or in "
                    "model output are not accepted. Have a qualified human review the analysis.")
+
+
+class RunLogFailure(AnalysisError):
+    """The analysis finished but its run record could not be written. The report is kept in .report."""
+
+    def __init__(self, message: str, report: dict):
+        super().__init__(message)
+        self.report = report
 
 
 def enforce_human_approval(report: object) -> dict:
@@ -51,44 +74,130 @@ def enforce_human_approval(report: object) -> dict:
             "approval_status": APPROVAL_PENDING}
 
 
-def analyze(request: str, verbose: bool = False, usage: agents.Usage | None = None) -> dict:
+def prepare_data(data: object) -> kpis.KpiReport:
+    """Load (if a path), validate and compute KPIs. Raises AnalysisError if the data is unusable."""
+    try:
+        ds = data if isinstance(data, data_loader.Dataset) else data_loader.load_dataset(data)
+    except data_loader.DataError as e:
+        raise AnalysisError(str(e)) from None
+    if not ds.usable:
+        problems = "; ".join(str(i) for i in ds.errors()[:5]) or "no usable rows"
+        raise AnalysisError(f"The data cannot be analyzed: {problems}")
+    return kpis.compute_kpis(ds)
+
+
+def analyze(request: str | None, verbose: bool = False, usage: agents.Usage | None = None,
+            data: object = None) -> dict:
     """Run the four agents on one business request and return the report dict.
-    Raises AnalysisError for an empty request, API failures, or an unusable answer.
-    Pass an agents.Usage to read per-agent token counts afterwards."""
-    if not isinstance(request, str) or not request.strip():
+    `data` is an optional path to a CSV/Excel file (or a data_loader.Dataset); with data, `request` may be empty.
+    Raises AnalysisError for an empty request, unusable data, API failures, or an unusable answer.
+    Pass an agents.Usage to read per-agent token counts afterwards. A request that used Claude tokens is appended
+    to the run log (runs/log.jsonl): the final report if it completed, or the error message if it failed (the
+    error is then re-raised). RunLogFailure (an AnalysisError carrying .report) is raised if a completed
+    request cannot be logged."""
+    has_request = isinstance(request, str) and bool(request.strip())
+    if not has_request and data is None:
         raise AnalysisError("The request is empty.")
-    request = request.strip()
+    request = request.strip() if has_request else DEFAULT_DATA_REQUEST
     usage = usage or agents.Usage(verbose)
+    tokens_before = usage.totals()
+    started = time.perf_counter()
 
     def step(msg: str) -> None:
         if verbose:
             print(msg, file=sys.stderr, flush=True)
 
-    try:
-        hits = rag.retrieve(request)
-    except Exception as e:
-        raise AnalysisError(f"Reference-document retrieval failed ({e.__class__.__name__}).") from None
-    snippets = rag.format_snippets(hits)
-    step(f"[rag] retrieved: {[h['source'] + ' / ' + h['section'] for h in hits]}")
+    precomputed: list[dict] = []
+    agent_request = request
+    if data is not None:                         # unusable data fails here, before any Claude call or log record
+        kpi_report = prepare_data(data)
+        precomputed = kpi_report.to_log_entries()
+        agent_request = (f"{request}\n\n--- STRUCTURED DATA (validated) ---\n"
+                         f"{kpi_report.to_text()}")
+        step(f"[data] {kpi_report.dataset.name}: {len(kpi_report.dataset.frame)} rows, "
+             f"{len(kpi_report.dataset.issues)} data-quality notes")
 
-    step("[1/4] Data Analyst")
-    analyst_notes, calc_log = agents.data_analyst(request, snippets, usage)
-    step("[2/4] Business Operations Analyst")
-    ops_notes = agents.operations_analyst(request, snippets, analyst_notes, usage)
-    step("[3/4] Process Improvement Consultant")
-    recs = agents.process_consultant(request, snippets, analyst_notes, ops_notes, usage)
-    step("[4/4] Quality Assurance Reviewer")
-    report = agents.qa_reviewer(request, snippets, calc_log, analyst_notes, ops_notes, recs, usage)
-    return enforce_human_approval(report)
+    def log_run(output: str) -> None:
+        """Append the run record if this request used any Claude tokens. Totals are for this request only."""
+        tokens_in, tokens_out = usage.totals()
+        tokens_in, tokens_out = tokens_in - tokens_before[0], tokens_out - tokens_before[1]
+        if tokens_in + tokens_out == 0:          # no Claude call was made (for example a fully mocked test)
+            return
+        runlog.append_run(agents.MODEL, agent_request, output, tokens_in, tokens_out, time.perf_counter() - started)
+
+    try:
+        try:
+            hits = rag.retrieve(request)
+        except Exception as e:
+            raise AnalysisError(f"Reference-document retrieval failed ({e.__class__.__name__}).") from None
+        snippets = rag.format_snippets(hits)
+        step(f"[rag] retrieved: {[h['source'] + ' / ' + h['section'] for h in hits]}")
+
+        step("[1/4] Data Analyst")
+        analyst_notes, calc_log = agents.data_analyst(agent_request, snippets, usage)
+        calc_log = precomputed + calc_log        # the QA Reviewer sees the Python-computed KPIs as verified
+        step("[2/4] Business Operations Analyst")
+        ops_notes = agents.operations_analyst(agent_request, snippets, analyst_notes, usage)
+        step("[3/4] Process Improvement Consultant")
+        recs = agents.process_consultant(agent_request, snippets, analyst_notes, ops_notes, usage)
+        step("[4/4] Quality Assurance Reviewer")
+        report = agents.qa_reviewer(agent_request, snippets, calc_log, analyst_notes, ops_notes, recs, usage)
+        report = enforce_human_approval(report)
+    except BaseException as exc:
+        # The request may already have spent tokens (and money). Record it with the real failure as the output;
+        # nothing is made up. A failure to write the record never hides the original error.
+        try:
+            log_run(f"{exc.__class__.__name__}: {exc}".rstrip(": "))
+        except runlog.RunLogError as log_error:
+            print(f"[run log] {log_error}", file=sys.stderr, flush=True)
+        raise
+
+    try:
+        log_run(json.dumps(report, ensure_ascii=False))
+    except runlog.RunLogError as e:
+        raise RunLogFailure(f"{e} The report was produced but not logged.", report) from None
+    return report
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Business Performance & Operations Analyst (4 sequential agents).")
-    parser.add_argument("--request", required=True, help="the business request to analyze")
+    parser = argparse.ArgumentParser(description=f"{identity.FULL_NAME} (4 sequential agents).")
+    parser.add_argument("--request", help="the business request to analyze (optional when --data is given)")
+    parser.add_argument("--data", help="path to a CSV or Excel (.xlsx) file in the BusinessIQ schema")
+    parser.add_argument("--sheet", help="Excel sheet name (default: the first sheet)")
+    parser.add_argument("--model", help=f"Claude model id (default {agents.DEFAULT_MODEL}; "
+                                        f"known: {', '.join(agents.SUPPORTED_MODELS)})")
+    parser.add_argument("--validate-only", action="store_true",
+                        help="load, validate and print the KPIs for --data without calling the API (free)")
     args = parser.parse_args()
+    if not args.request and not args.data:
+        parser.error("give --request, --data, or both")
     sys.stdout.reconfigure(encoding="utf-8")
+    if args.model:
+        agents.MODEL = args.model
+
+    data = None
+    if args.data:
+        try:
+            data = data_loader.load_dataset(args.data, args.sheet)
+        except data_loader.DataError as e:
+            print(f"ERROR: {e}", file=sys.stderr)
+            sys.exit(1)
+    if args.validate_only:
+        if data is None:
+            parser.error("--validate-only needs --data")
+        if not data.usable:
+            print("The data cannot be analyzed:")
+            for issue in data.issues:
+                print(f"  {issue}")
+            sys.exit(1)
+        print(kpis.compute_kpis(data).to_text())
+        return
     try:
-        report = analyze(args.request, verbose=True)
+        report = analyze(args.request, verbose=True, data=data)
+    except RunLogFailure as e:
+        print(json.dumps(e.report, indent=2, ensure_ascii=False))
+        print(f"ERROR: {e}", file=sys.stderr)
+        sys.exit(1)
     except AnalysisError as e:
         print(f"ERROR: {e}", file=sys.stderr)
         sys.exit(1)

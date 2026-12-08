@@ -1,0 +1,6 @@
+# BusinessIQ AI (capstone). Install into the repo's .venv:
+#   .venv\Scripts\python.exe -m pip install -r capstone\requirements.txt
+anthropic>=2.7,<3      # Claude API client
+chromadb>=1.5,<2       # RAG over the reference documents (default embedder uses onnxruntime)
+pandas>=3.1,<4         # CSV / Excel ingestion and the data frame
+openpyxl>=3.1,<4       # Excel (.xlsx) reading and writing

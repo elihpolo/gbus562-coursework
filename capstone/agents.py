@@ -25,8 +25,10 @@ import anthropic
 
 import calc_tools
 
-DEFAULT_MODEL = "claude-sonnet-5"
-MODEL = os.environ.get("CAPSTONE_MODEL") or DEFAULT_MODEL   # week-07/compare.py sets agents.MODEL per run
+DEFAULT_MODEL = "claude-haiku-5-5"        # chosen from the Week 7 comparison (8 of 8 passed, about 93% cheaper)
+SUPPORTED_MODELS = ("claude-haiku-5-5", "claude-sonnet-5")      # priced in week-07/prices.csv; any model id works
+# Override with the CAPSTONE_MODEL environment variable or analyst.py --model; week-07/compare.py sets agents.MODEL.
+MODEL = os.environ.get("CAPSTONE_MODEL") or DEFAULT_MODEL
 MAX_TOKENS = 8000                  # per model call; the model's thinking counts toward this
 MAX_ANALYST_ITERATIONS = 4
 REQUIRED_KEYS = ("findings", "calculations", "recommendations", "limitations", "approval_status")
@@ -77,6 +79,11 @@ class Usage:
     def __init__(self, verbose: bool = False):
         self.verbose = verbose
         self.by_agent: dict[str, dict[str, int]] = {}
+
+    def totals(self) -> tuple[int, int]:
+        """(input tokens, output tokens) across every call recorded so far, all agents."""
+        return (sum(u["input_tokens"] for u in self.by_agent.values()),
+                sum(u["output_tokens"] for u in self.by_agent.values()))
 
     def add(self, agent: str, response: Any) -> None:
         u = self.by_agent.setdefault(agent, {"calls": 0, "input_tokens": 0, "output_tokens": 0})
