@@ -1,12 +1,28 @@
 ## What I Built
 
-BusinessIQ AI is a business performance analyst. A user loads monthly financial and operational data for one or more locations (CSV or Excel), and Python calculates the KPIs: revenue, expenses, profit, margins, budget variances, labor cost, productivity and growth. Four Claude agents then read those Python-calculated numbers and write findings, recommendations, calculations and limitations as a draft report for a person to review. The core KPIs are deterministic, but the AI's interpretations and recommendations are not, so they always need human review. It started in Weeks 5 to 7 as a command-line tool with a four-agent team and a test suite. I then added structured data ingestion and the KPI engine, a Streamlit dashboard with report exports and a local approval step, and finally a rule-based check that catches contradictory budget wording and mislabeled growth. Final testing found those problems in a real run, and the Reflection below covers them.
+For my capstone project, I created BusinessIQ AI, an AI-powered business performance and operations analyst. My goal was to create a tool that takes raw business data, organizes it, and provides useful insights to help managers and business analysts make more informed decisions.
+
+The application allows users to upload financial and operational data through CSV or Excel files. Users can view key performance indicators, compare business locations, identify performance gaps, and generate reports with AI-powered findings and recommendations.
+
+Throughout this course, I developed my project from a basic command-line tool into an interactive Streamlit application. I incorporated Python to calculate financial and operational metrics and created a team of four AI agents to analyze the results.
+
+As I continued testing the application, I identified areas that needed improvement and added safeguards to help reduce errors. I also included a human approval process because AI-generated recommendations should be reviewed before being used to make business decisions.
 
 ## Why This Approach
 
-Techniques: Prompt engineering, RAG, an agent, and a team are all implemented. Prompt engineering gives each of the four roles its own instructions, and the final reviewer's prompt carries the rules for variance direction and growth terms, because a business report has to use terms consistently. RAG retrieves sections of four reference documents (reporting standards, cost-management policy, approval policy and an automation playbook) so recommendations can cite documented rules instead of generic advice. These documents contain fictional policies and standards written for this project; their fictional company is Northbridge Advisory, which is a separate company from the Harborview Outfitters sample data. The Data Analyst is an agent that calls Python calculation tools in a loop, because financial figures must be computed exactly and a language model should not do that arithmetic. The team splits the work into a data analyst, an operations analyst, a process improvement consultant and a QA reviewer, so the last step can check the earlier steps against the calculated numbers.
+Techniques: Prompt engineering, RAG, an agent, and a team.
 
-Human oversight: Approval required. The report is a recommendation that could change staffing, spending or budgets, and the model can still make wording or judgment errors (one is described in the Reflection), so a qualified person has to review it before anything is acted on. Code forces every report to the status PENDING_HUMAN_APPROVAL, and the dashboard blocks approval when the consistency check finds an error. Reviewer names are not authenticated, so this is a local record of review and not a verified authorization.
+I decided to incorporate four techniques that we learned throughout this course.
+
+Prompt Engineering: I created specific instructions for each AI agent based on its role. This helped guide the AI and improve the structure and consistency of its responses.
+
+RAG (Retrieval-Augmented Generation): I used ChromaDB to give the AI access to four reference documents covering reporting standards, cost management, approval policies, and automation. This allows the AI to make recommendations based on provided information rather than relying only on its existing knowledge. The reference documents and sample business data are fictional.
+
+Agent: I gave the Data Analyst agent access to Python calculation tools. I wanted Python to handle the financial calculations rather than relying on the AI to calculate the numbers itself.
+
+Team: I created a team of four AI agents: a Data Analyst, Operations Analyst, Process Improvement Consultant, and Quality Assurance Reviewer. Each agent has a different responsibility and contributes to the final report.
+
+Human oversight: Approval required. I wanted to include human oversight because the recommendations could influence important business decisions involving staffing, budgets, and spending. Even when the calculations are correct, the AI can still make mistakes when interpreting the results. Every report requires human review, and the application prevents approval when certain errors are identified. The current approval process records the reviewer's name but does not verify their identity.
 
 ## Business Case
 
@@ -48,10 +64,20 @@ Output (exact, as logged):
 
 Failed run: 2026-12-08T13:53:57
 
-What went wrong: The run stopped with the error "qa_reviewer's answer was cut off at max_tokens=8000", so no report was produced, yet it still used 72,019 input and 25,353 output tokens. Confirmed from the log: the failing step was the QA reviewer, the 8,000-token output cap was the limit it hit, and the logged input is character-for-character identical to the later successful run. My hypothesis, which I cannot confirm because intermediate agent outputs are not logged, is that the extra review rules I had just added to the QA prompt, together with a longer final report, pushed its output past the cap. The log only shows that the cap was hit.
+What went wrong: During testing, I encountered an issue where the Quality Assurance agent reached its output limit of 8,000 tokens before completing the report. I believe this happened because of the amount of information being reviewed and the additional instructions I had given the agent. As a result, the application was unable to produce a complete report, even though it had already used a significant number of tokens.
 
-How I fixed it: I raised the output limit to 16,000 tokens for the QA reviewer only, told the reviewer to write concise reports and finish the whole JSON object, and sent it the calculation data in compact JSON instead of indented text. A cut-off answer now raises a clear "discarded" error, is never used as a result, and is not retried automatically. I confirmed the code changes with offline tests, and the rerun completed, but one successful rerun does not prove the cause was what I hypothesized.
+How I fixed it: I increased the output limit for the Quality Assurance agent from 8,000 to 16,000 tokens. I also adjusted its instructions to produce more concise reports and simplified how the calculation data was provided to the agent. After making these changes, I tested the application again using the exact same input and was able to generate a complete report.
 
 Fixed run: 2026-12-08T13:58:56
 
-The two runs above have exactly identical logged inputs (checked in code, both 13,279 characters). A second, separate story is the financial accuracy fix. The Harborview run at 2026-12-08T00:49:46 completed but its report said Lakeside's full-year expenses were 0.36% under budget in a finding and 0.36% over budget in a recommendation, and it described January-to-December growth as "year-over-year" although the data covers one year. I added a sign-convention and growth-term legend to the agent input, stricter QA instructions, and a rule-based validator (it flags that run with three errors). The corrected run, 2026-12-08T13:58:56, passes the validator with zero errors, states the 0.36% as under budget in both places, and labels growth as first-to-last. I cannot call this a same-input comparison, because the internally generated input grew from 10,227 to 13,279 characters when the conventions block was added. The user's question and the dataset were the same, and the original record is preserved in the log and in docs/qa/. Also, the validator is pattern-based, and a single passing report does not show the model will be consistent every time.
+I verified that both runs had identical inputs, which were 13,279 characters long.
+
+Another issue I encountered during testing was the accuracy of the AI's interpretation of financial data. In an earlier run (2026-12-08T00:49:46), the AI described Lakeside's expenses as both over and under budget within the same report. It also incorrectly described growth from January to December as year-over-year growth.
+
+To address these issues, I provided clearer instructions to the agents and added additional checks to identify inconsistencies. The corrected report passed these checks with zero errors. Although I used the same dataset and question, the information provided to the AI changed when I added the new instructions, so this was not an identical-input comparison.
+
+Throughout this project, I gained a better understanding of how AI can be incorporated into business analytics. One of my biggest takeaways was that just because an AI-generated response looks professional does not mean the information is accurate. Combining AI with Python calculations, testing, and human oversight helped me create a more reliable application.
+
+I also learned that choosing an AI model is not just about selecting the most powerful model. It is important to consider accuracy, speed, and cost based on the needs of the business.
+
+Moving forward, I would like to continue developing BusinessIQ AI, test it with real business data, improve the approval process, and explore how it could be used in an actual business environment.
