@@ -1,9 +1,5 @@
 # BusinessIQ AI: Intelligent Business Performance & Operations Analyst
 
-## Demo Video
-
-Unlisted YouTube demo: https://youtu.be/CBPuWgOzPKM
-
 ## What It Does
 
 Managers at small and mid-sized businesses often have the numbers they need to see where money and time are being lost, but turning monthly spreadsheets into a clear picture takes an analyst hours: consolidating locations, checking budget variances, comparing labor and productivity, and writing the result up for leadership. BusinessIQ AI is meant for business analysts, operations managers and consultants who do that work weekly or on demand. The user loads a CSV or Excel file (or uses a sample), and Python calculates the KPIs and charts. When the user clicks "Run AI Analysis," four Claude agents (a data analyst, an operations analyst, a process improvement consultant and a QA reviewer) turn the Python-calculated numbers into findings, prioritized recommendations, calculations and limitations. The tool never approves its own work: every report is a draft until a person reviews it.
@@ -52,7 +48,9 @@ RAG (rag.py) -> Data Analyst -> Operations Analyst -> Process Improvement Consul
 
 ## Demo
 
-**Video:** `[INSERT LINK TO YOUR 3-5 MINUTE NARRATED SCREEN RECORDING HERE, OR ADD THE VIDEO FILE TO capstone/docs/ AND LINK IT]`
+**Video:** [Unlisted YouTube demo](https://youtu.be/CBPuWgOzPKM)
+
+*Note: the video was recorded before the final run-count and cost audit. The figures in `writeup.md` (17 logged runs, $0.0091 per run) reflect the final `runs/log.jsonl`, so they may differ from numbers shown on screen in the video.*
 
 A suggested outline and narration are in [`docs/demo-script.md`](docs/demo-script.md).
 
